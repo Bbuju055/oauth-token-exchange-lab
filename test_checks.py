@@ -8,7 +8,7 @@ from scripts import check
 
 class Tamarin(unittest.TestCase):
     def test_matrix(self):
-        self.assertEqual(len(check.expectations()), 24)
+        self.assertEqual(len(check.expectations()), 45)
 
     def test_unknown_variant(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(check, "OUT", Path(tmp)):
@@ -43,7 +43,7 @@ class Tamarin(unittest.TestCase):
 
 class Alloy(unittest.TestCase):
     def test_commands(self):
-        self.assertEqual(len(check.commands()), 11)
+        self.assertEqual(len(check.commands()), 13)
 
     def test_receipt(self):
         receipt = {"commands": {"Example": {"overall": 6, "solution": [{}]}}}
@@ -66,7 +66,7 @@ class Alloy(unittest.TestCase):
 class Recordings(unittest.TestCase):
     def test_tamarin(self):
         lines = (check.ROOT / "docs/results/tamarin.txt").read_text().splitlines()
-        self.assertEqual(len(lines), 24)
+        self.assertEqual(len(lines), 45)
         actual = {(v, lemma): result for v, lemma, result in map(str.split, lines)}
         self.assertEqual(actual, check.expectations())
 

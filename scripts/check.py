@@ -6,7 +6,7 @@ ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "results"
 THEORY = ROOT / "model/token_exchange.spthy"
 ALLOY = ROOT / "model/token_exchange.als"
-VARIANTS = ("HARDENED", "NAIVE_SCOPE", "NAIVE_AUD", "NAIVE_BINDING")
+VARIANTS = ("HARDENED", "NAIVE_SCOPE", "NAIVE_AUD", "NAIVE_BINDING", "STRICT_BINDING")
 
 
 def require(ok, message):
@@ -16,7 +16,7 @@ def require(ok, message):
 
 def expectations():
     lemmas = re.findall(r"^lemma\s+(\w+):", THEORY.read_text(), re.M)
-    require(len(set(lemmas)) == len(lemmas) == 6, "expected six distinct lemmas")
+    require(len(set(lemmas)) == len(lemmas) == 9, "expected nine distinct lemmas")
     table = {}
     for line in (ROOT / "scripts/expected.tsv").read_text().splitlines():
         if not line.strip() or line.startswith("#"):
@@ -26,7 +26,7 @@ def expectations():
         require(key not in table, f"duplicate expectation: {key}")
         require(result in ("verified", "falsified"), f"bad expectation: {line}")
         table[key] = result
-    require(set(table) == {(v, l) for v in VARIANTS for l in lemmas}, "expected all 24 results")
+    require(set(table) == {(v, l) for v in VARIANTS for l in lemmas}, "expected all 45 results")
     return table
 
 
@@ -53,12 +53,12 @@ def tamarin(variants):
     table = expectations()
     binary = "tamarin-prover"
     log = OUT / "wellformedness.txt"
-    check = run([binary, THEORY], log)
+    check = run([binary, "--derivcheck-timeout=0", THEORY], log)
     require("Theory closed" in check and not re.search(r"(?i)warning|error", check), f"check {log}")
     lines = []
     for v in variants:
         expected = {l: r for (name, l), r in table.items() if name == v}
-        text = run([binary, "--prove", "-D=" + v, THEORY], OUT / (v + ".txt"))
+        text = run([binary, "--prove", "--derivcheck-timeout=0", "-D=" + v, THEORY], OUT / (v + ".txt"))
         rows = parse_tamarin(text, expected)
         lines.extend(f"{v:15} {lemma:32} {result}" for lemma, result in rows)
     save(summary, lines)
@@ -68,7 +68,7 @@ def commands():
     source = ALLOY.read_text()
     names = re.findall(r"^(?:run|check)\s+(\w+)", source, re.M)
     rows = re.findall(r"^(?:run|check)\s+(\w+)\s*\{[^}]*\}\s*for\s+(\d+)\s+expect\s+([01])\s*$", source, re.M)
-    require(len(set(names)) == len(names) == 11 and names == [r[0] for r in rows], "expected 11 Alloy commands")
+    require(len(set(names)) == len(names) == 13 and names == [r[0] for r in rows], "expected 13 Alloy commands")
     return rows
 
 

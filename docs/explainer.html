@@ -129,7 +129,7 @@ p{margin:0 0 12px;max-width:68ch}
   <div class="wrap">
     <blockquote>The badge proves <u>who</u> is asking. It doesn't prove the request is <u>sensible</u>.</blockquote>
     <div>
-      <p>So the front desk must check every request against <strong>its own records</strong>: what the boss approved, where each assistant may go, and who each pass was issued to. It should never take the assistant's word for any of it.</p>
+      <p>So the front desk must check every request against <strong>its own records</strong>: what the boss approved, where each assistant may go, and who each pass says may use it. It should never take the assistant's word for any of it.</p>
       <p>Making the badge harder to copy fixes none of the three tricks.</p>
     </div>
   </div>
@@ -177,7 +177,7 @@ p{margin:0 0 12px;max-width:68ch}
      tag:'Technical name: audience restriction'},
     {n:'Trick 3', h:'Trade in a found pass', i:'found', note:'“Here’s a pass I found on the floor. Swap it for a new one.”',
      lazy:'Swaps it. Someone else’s lost pass now opens doors through your assistant’s trusted badge.',
-     careful:'Checks who the old pass was issued to. It wasn’t this assistant, so no swap.',
+     careful:'Checks whose pass it is, and who it says may use it. This assistant is neither, so no swap.',
      tag:'Technical name: token laundering (this example uses a leaked pass)'}
   ];
   document.getElementById('panels').innerHTML = panels.map(p=>`
