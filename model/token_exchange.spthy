@@ -1,0 +1,222 @@
+theory TokenExchange_SteerableClient
+begin
+
+/*
+  OAuth 2.0 Token Exchange (RFC 8693), abstracted, with a STEERABLE CLIENT.
+
+  I let someone else choose the audience, scope and subject token.
+  The client signs the request. Losing the key is a separate event.
+
+  Which checks still hold when the client asks for the wrong thing?
+
+  STS variants (choose with  tamarin-prover --prove -D=FLAG token_exchange.spthy):
+    (no flag)       hardened STS: every check on
+    NAIVE_SCOPE     STS issues the requested scope without bounding it by the subject token
+    NAIVE_AUD       STS issues any requested audience, ignoring the exchange policy
+    NAIVE_BINDING   STS doesn't check that the subject token was issued to the caller
+*/
+
+builtins: signing
+
+/* ------------------------------------------------------------------ */
+/* Server-side checks are encoded as restrictions over action facts.   */
+/* The STS rule always EMITS the check; whether it is ENFORCED is the  */
+/* variant. One rule, four implementations, no copy-pasted variants.  */
+/* ------------------------------------------------------------------ */
+
+restriction Eq:
+  "All x y #i. Eq(x, y) @i ==> x = y"
+
+#ifdef NAIVE_SCOPE
+#else
+restriction STS_bounds_scope:
+  "All req sub #i. CheckScope(req, sub) @i ==> req = sub"
+#endif
+
+#ifdef NAIVE_AUD
+#else
+restriction STS_checks_policy:
+  "All C R #i. CheckPolicy(C, R) @i ==> Ex #j. Policy(C, R) @j & #j < #i"
+#endif
+
+#ifdef NAIVE_BINDING
+#else
+restriction STS_checks_binding:
+  "All caller subjectClient #i. CheckBinding(caller, subjectClient) @i
+     ==> caller = subjectClient"
+#endif
+
+/* ----------------------------- Setup ------------------------------ */
+
+// The STS (authorization server). Its signing key is never revealed:
+// we are studying the client boundary, not STS compromise.
+rule STS_Setup:
+    [ Fr(~sk) ]
+  --[ StsSetup($S) ]->
+    [ !StsKey($S, ~sk), !StsPk($S, pk(~sk)), Out(pk(~sk)) ]
+
+// Client registration with private_key_jwt-style signing credentials.
+rule Client_Register:
+    [ Fr(~kc) ]
+  --[ ClientRegistered($C) ]->
+    [ !ClientKey($C, ~kc), !ClientPk($C, pk(~kc)), Out(pk(~kc)) ]
+
+// FULL compromise: the key itself leaks. Kept separate from steering
+// so lemmas can say exactly which adversary class they survive.
+rule Client_Compromise:
+    [ !ClientKey($C, kc) ]
+  --[ Compromised($C) ]->
+    [ Out(kc) ]
+
+// Admin config: client C may exchange tokens for downstream audience R.
+// Honest admin; the adversary only picks WHICH policies exist.
+rule Admin_Policy:
+    [ ]
+  --[ Policy($C, $R) ]->
+    [ !ExchPolicy($C, $R) ]
+
+/* --------------------- Subject token issuance --------------------- */
+
+// Abstracts the whole authorization-code flow: user U grants client C
+// scope Sc, and C ends up holding a subject token. Scope is a single
+// public name; "escalation" = getting a different scope than granted.
+rule User_Grant:
+    let st     = <'st', $S, $U, $C, $Sc, ~jti>
+        subTok = <st, sign(st, sk)>
+    in
+    [ !StsKey($S, sk), Fr(~jti) ]
+  --[ Grant($U, $C, $Sc), IssuedSubject($U, $C, $Sc, ~jti) ]->
+    [ !Holds($C, subTok) ]
+
+// Bearer tokens leak in practice (logs, browser storage, upstream bugs).
+rule Token_Leak:
+    [ !Holds(C, tok) ]
+  --[ Leaked(C, tok) ]->
+    [ Out(tok) ]
+
+/* ------------------------ Steerable client ------------------------ */
+/* Every value marked In(...) is chosen by the adversary.             */
+/* Neither exchange rule gives the caller the signing key.            */
+
+// Steered exchange of a token the client already holds.
+rule Client_Exchange_Own:
+    let req = <'tx', $C, subTok, aud, sc>
+    in
+    [ !ClientKey($C, kc), !Holds($C, subTok), In(<aud, sc>), Fr(~cid) ]
+  --[ Steered($C, aud, sc) ]->
+    [ ToSTS(~cid, <req, sign(req, kc)>), Pending($C, ~cid) ]
+
+// Middle-tier pattern (the canonical token-exchange deployment): the
+// subject token arrives from an upstream caller -- also adversary input.
+rule Client_Exchange_Forwarded:
+    let req = <'tx', $C, subTok, aud, sc>
+    in
+    [ !ClientKey($C, kc), In(<subTok, aud, sc>), Fr(~cid) ]
+  --[ Steered($C, aud, sc) ]->
+    [ ToSTS(~cid, <req, sign(req, kc)>), Pending($C, ~cid) ]
+
+/* --------------------------- Transport ---------------------------- */
+/* Server-authenticated TLS: anyone may open a connection to the STS,  */
+/* only the STS reads requests, and the response returns on the same   */
+/* connection. Client authentication happens INSIDE (the signature).   */
+
+rule Adv_To_STS:
+    [ In(m), Fr(~cid) ]
+  -->
+    [ ToSTS(~cid, m), AdvConn(~cid) ]
+
+rule Adv_Receive:
+    [ FromSTS(cid, tok), AdvConn(cid) ]
+  -->
+    [ Out(tok) ]
+
+rule Client_Receive:
+    [ FromSTS(cid, tok), Pending($C, cid) ]
+  --[ ClientGot($C, tok) ]->
+    [ HoldsAT($C, tok) ]
+
+/* ------------------------------ STS ------------------------------- */
+
+rule STS_Exchange:
+    let st     = <'st', $S, U, Csub, scSub, jtiSub>
+        subTok = <st, sSub>
+        req    = <'tx', C, subTok, aud, scReq>
+        at     = <'at', $S, U, C, aud, scReq, ~jti>
+    in
+    [ ToSTS(cid, <req, sReq>)
+    , !StsKey($S, sk), !StsPk($S, pkS)
+    , !ClientPk(C, pkC)
+    , Fr(~jti) ]
+  --[ Eq(verify(sSub, st, pkS), true)       // subject token is genuine
+    , Eq(verify(sReq, req, pkC), true)      // caller is really C
+    , CheckScope(scReq, scSub)              // enforced unless NAIVE_SCOPE
+    , CheckPolicy(C, aud)                   // enforced unless NAIVE_AUD
+    , CheckBinding(C, Csub)                 // enforced unless NAIVE_BINDING
+    , Exchanged(U, C, Csub, aud, scReq, ~jti) ]->
+    [ FromSTS(cid, <at, sign(at, sk)>) ]
+
+/* --------------------------- Resource server ---------------------- */
+
+rule Client_Call_RS:
+    [ HoldsAT($C, <at, sAt>) ]
+  -->
+    [ ToRS(<at, sAt>) ]
+
+rule Adv_To_RS:
+    [ In(tok) ]
+  -->
+    [ ToRS(tok) ]
+
+// RS R accepts only 'at' tokens (type tag) addressed to itself (aud = R).
+// Results go back out: a steerer usually sees what the tool returned.
+rule RS_Accept:
+    let at = <'at', $S, U, C, $R, sc, jti>
+    in
+    [ ToRS(<at, sAt>), !StsPk($S, pkS) ]
+  --[ Eq(verify(sAt, at, pkS), true)
+    , Accepted($R, U, C, sc, jti) ]->
+    [ Out(<'data', $R, U, sc>) ]
+
+/* ============================ LEMMAS ============================== */
+
+// Sanity: the honest path runs end to end with no compromise or leaks.
+// First check that a request can succeed without a leak or compromise.
+lemma executable:
+  exists-trace
+  "Ex R U C sc j #i. Accepted(R, U, C, sc, j) @i
+     & not (Ex X #k. Compromised(X) @k)
+     & not (Ex X t #k. Leaked(X, t) @k)"
+
+// (1) Match the client, audience and scope, allowing for key compromise.
+// Expected: verified in ALL variants.
+lemma client_auth_survives_steering:
+  "All U C Cs aud sc j #i. Exchanged(U, C, Cs, aud, sc, j) @i ==>
+      (Ex #k. Steered(C, aud, sc) @k & #k < #i)
+    | (Ex #k. Compromised(C) @k)"
+
+// (2) RS only accepts tokens the STS minted for that audience.
+// Expected: verified in ALL variants.
+lemma rs_accepts_only_minted_tokens:
+  "All R U C sc j #i. Accepted(R, U, C, sc, j) @i ==>
+      Ex Cs #k. Exchanged(U, C, Cs, R, sc, j) @k & #k < #i"
+
+// (3) No scope escalation: an accepted scope was granted by U to someone.
+// Expected: verified; FALSIFIED under NAIVE_SCOPE by pure steering.
+lemma no_scope_escalation:
+  "All R U C sc j #i. Accepted(R, U, C, sc, j) @i ==>
+      Ex Cs jt #k. IssuedSubject(U, Cs, sc, jt) @k"
+
+// (4) Audience stays within admin policy for the exchanging client.
+// Expected: verified; FALSIFIED under NAIVE_AUD by pure steering.
+lemma audience_within_policy:
+  "All R U C sc j #i. Accepted(R, U, C, sc, j) @i ==>
+      Ex #k. Policy(C, R) @k"
+
+// (5) No laundering: U has a matching grant to C for that scope.
+// Also fails under NAIVE_SCOPE. Under NAIVE_BINDING the example uses
+// (another client's leaked token) + (steered forwarding through C).
+lemma no_token_laundering:
+  "All R U C sc j #i. Accepted(R, U, C, sc, j) @i ==>
+      Ex jt #k. IssuedSubject(U, C, sc, jt) @k"
+
+end

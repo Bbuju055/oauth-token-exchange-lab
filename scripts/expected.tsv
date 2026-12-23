@@ -1,0 +1,27 @@
+# variant	lemma	expected
+# Hypotheses from the model's design, not results. run_all.sh checks them.
+# For exists-trace lemmas (executable), "verified" means a trace was found.
+HARDENED	executable	verified
+HARDENED	client_auth_survives_steering	verified
+HARDENED	rs_accepts_only_minted_tokens	verified
+HARDENED	no_scope_escalation	verified
+HARDENED	audience_within_policy	verified
+HARDENED	no_token_laundering	verified
+NAIVE_SCOPE	executable	verified
+NAIVE_SCOPE	client_auth_survives_steering	verified
+NAIVE_SCOPE	rs_accepts_only_minted_tokens	verified
+NAIVE_SCOPE	no_scope_escalation	falsified
+NAIVE_SCOPE	audience_within_policy	verified
+NAIVE_SCOPE	no_token_laundering	falsified
+NAIVE_AUD	executable	verified
+NAIVE_AUD	client_auth_survives_steering	verified
+NAIVE_AUD	rs_accepts_only_minted_tokens	verified
+NAIVE_AUD	no_scope_escalation	verified
+NAIVE_AUD	audience_within_policy	falsified
+NAIVE_AUD	no_token_laundering	verified
+NAIVE_BINDING	executable	verified
+NAIVE_BINDING	client_auth_survives_steering	verified
+NAIVE_BINDING	rs_accepts_only_minted_tokens	verified
+NAIVE_BINDING	no_scope_escalation	verified
+NAIVE_BINDING	audience_within_policy	verified
+NAIVE_BINDING	no_token_laundering	falsified

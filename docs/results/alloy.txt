@@ -1,0 +1,11 @@
+Executable                                 SAT
+Hardened_NoEscalation                      UNSAT
+Hardened_AudWithinPolicy                   UNSAT
+Hardened_NoLaundering                      UNSAT
+NaiveScope_NoEscalation                    SAT
+NaiveScope_AudWithinPolicy                 UNSAT
+NaiveAud_AudWithinPolicy                   SAT
+NaiveAud_NoEscalation                      UNSAT
+NaiveBinding_NoLaundering                  SAT
+NaiveBinding_NoLaundering_WithoutLeaks     UNSAT
+NaiveBinding_NoEscalation                  UNSAT
