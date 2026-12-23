@@ -1,4 +1,6 @@
 Executable                                 SAT
+Hardened_Delegation                        SAT
+StrictBinding_Delegation                   UNSAT
 Hardened_NoEscalation                      UNSAT
 Hardened_AudWithinPolicy                   UNSAT
 Hardened_NoLaundering                      UNSAT

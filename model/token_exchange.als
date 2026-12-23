@@ -22,7 +22,9 @@ sig Client {
 }
 
 -- User consent: user grantUser lets grantClient act with grantScope.
+-- grantActor, if there is one, is a service that may act for the user too.
 sig Grant {
+  grantActor:  lone Client,
   grantUser:   one User,
   grantClient: one Client,
   grantScope:  one Scope
@@ -35,6 +37,7 @@ abstract sig Token {
 
 sig SubjectToken extends Token {
   issuedTo:  one Client,
+  mayAct:    lone Client,         -- the may_act claim, RFC 8693 section 4.4
   fromGrant: one Grant
 }
 
@@ -72,6 +75,7 @@ fact SubjectTokensComeFromGrants {
   all t: SubjectToken |
     t.tokUser  = t.fromGrant.grantUser  and
     t.issuedTo = t.fromGrant.grantClient and
+    t.mayAct   = t.fromGrant.grantActor and
     t.tokScope = t.fromGrant.grantScope
 }
 
@@ -90,9 +94,10 @@ fact OnlyTheStsMintsAccessTokens {
 }
 
 -- I assume the caller is authentic. It can ask for any audience and scope, and
--- either a subject token it holds or one the attacker knows (leaked).
+-- use a subject token it holds, one handed to it because may_act names it, or
+-- one the attacker knows (leaked).
 fact SteerableClient {
-  all r: Request | r.subject.issuedTo = r.caller or r.subject in Leaked
+  all r: Request | r.caller in r.subject.(issuedTo + mayAct) or r.subject in Leaked
 }
 
 fact ResourceServerChecksAudience {
@@ -109,7 +114,11 @@ pred PolicyCheck {  -- only audiences this client may exchange for
   all e: Exchange | e.req.reqAud in e.req.caller.allowedAud
 }
 
-pred BindingCheck { -- the subject token must have been issued to the caller
+pred BindingCheck { -- issued to the caller, or names it in may_act
+  all e: Exchange | e.req.caller in e.req.subject.(issuedTo + mayAct)
+}
+
+pred StrictBindingCheck { -- issued to the caller, whatever may_act says
   all e: Exchange | e.req.subject.issuedTo = e.req.caller
 }
 
@@ -127,17 +136,28 @@ pred AudWithinPolicy {  -- accepted audience is allowed for the holder
   all a: Accept | a.rs in a.tok.holder.allowedAud
 }
 
-pred NoLaundering {     -- the user granted this scope to this client
+pred NoLaundering {     -- the user granted this scope to this client or actor
   all a: Accept | some g: Grant |
     g.grantUser   = a.tok.tokUser  and
-    g.grantClient = a.tok.holder   and
+    a.tok.holder in g.(grantClient + grantActor) and
     g.grantScope  = a.tok.tokScope
+}
+
+pred Delegation {       -- an accepted token came from another client's token
+  some a: Accept, e: Exchange |
+    e.issued = a.tok and e.req.subject.issuedTo != e.req.caller
 }
 
 --------------------------------------------------------- commands
 
 -- Sanity: can the hardened service accept a request without a leak?
 run Executable { Hardened and some Accept and no Leaked } for 4 expect 1
+
+-- Can a service named in may_act exchange another client's token, without a leak?
+run Hardened_Delegation { Hardened and Delegation and no Leaked } for 4 expect 1
+run StrictBinding_Delegation {
+  ScopeCheck and PolicyCheck and StrictBindingCheck and Delegation
+} for 6 expect 0
 
 -- Hardened STS: check all three properties, allowing leaked tokens.
 check Hardened_NoEscalation    { Hardened implies NoEscalation }    for 6 expect 0

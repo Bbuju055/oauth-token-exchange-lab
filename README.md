@@ -1,36 +1,39 @@
-# What if someone else chooses what an OAuth client asks for?
+# What can a trusted OAuth client be talked into asking for?
 
-> **Work in progress.** I'm learning how to check a security rule with a model. I haven't tested a live OAuth service.
+An AI agent reads a web page with instructions hidden in it. It then asks your token service for access you never approved. The request is signed with the agent's own key, and the signature is valid.
 
-If OAuth is new to you, start with [The badge and the note](docs/explainer.html). Download the file and open it in a browser. It works offline.
+What should the token service check?
 
-A client has a token that lets it read a file. It asks the token service for one that lets it write to the file. The request is signed and the signature checks out.
+I modelled OAuth token exchange ([RFC 8693](https://www.rfc-editor.org/rfc/rfc8693)) in Tamarin and Alloy with a client that keeps its key but lets an attacker choose what it asks for. Then I removed one check at a time at the token service. The model covers any client that can be steered, not only AI agents.
 
-Who checks that the user ever agreed to let it write?
-
-I wanted to see how much I could change about a request without touching the client's signing key. So I modelled a small part of OAuth token exchange in Tamarin and Alloy. I let someone else choose what the client asks for, then left out one check at a time at the token service.
-
-## What I found
-
-1. **The client really did ask.** My first check was whether the client asked for that audience and scope. It passed in all four versions. When I left out the scope check, the service issued a token for a scope the user had never granted.
-2. **The right access can still be for the wrong service.** I kept the scope check and took out the list of services the client could ask for. The resource server got a token addressed to it and accepted it. The mistake had already happened when the token was issued.
-3. **It mattered who the old token belonged to.** In one example a client handed in a token issued to another client. I ran the same Alloy check again with no leaked tokens. This time it couldn't find an example within the size I checked.
-4. **One mistake failed two checks.** I got a failure for token laundering even with the ownership check switched on. I had to go back and read exactly what I'd asked Tamarin to check.
+> **Scope:** a symbolic model of the exchange, not a test of a live OAuth service.
 
 ## Results
 
-| Check I left out at the token service | What failed in Tamarin |
-|---|---|
-| None | Nothing |
-| Does the scope match the old token? | Scope and the grant to this client |
-| Is the client allowed to ask for this audience? | Audience |
-| Was the old token issued to this client? | The grant to this client |
+| Token service | Can another service act for the user? | What an attacker gets |
+|---|---|---|
+| All three checks, with `may_act` | Yes | Nothing beyond what was granted, but see finding 2 |
+| No scope check | Yes | A scope the user never granted |
+| No audience check | Yes | A token for a service this client may not call |
+| No check on who may use the token | Yes | Another client's token, swapped through this one |
+| Only the original client may use the token | **No** | Nothing beyond what was granted |
 
-Why two failures in the second row? Say I never gave anyone permission to write. Then I certainly didn't give **this client** permission to write. Both checks fail, even if the client used its own token.
+All [45 Tamarin results](docs/results/tamarin.txt) and [13 Alloy results](docs/results/alloy.txt) match what I [predicted](scripts/expected.tsv).
 
-That last check is called `no_token_laundering` in the model. The name makes it sound as if every failure means somebody used another client's token. It doesn't.
+## What I found
 
-All [24 Tamarin results](docs/results/tamarin.txt) and [11 Alloy results](docs/results/alloy.txt) matched what I expected. Four of the Tamarin results say `falsified`. Those are the four failures in the table.
+1. **A valid signature says nothing about consent.** "Did this client really ask for this?" holds in every version, including the ones that hand out access nobody granted.
+2. **`may_act` says who may use a token, not who sent it.** Even with every check on, a leaked token that names a service still works through that service. With leaks ruled out, the problem disappears. A signed request doesn't close this gap. Binding the token to the client that holds it, with [DPoP](https://www.rfc-editor.org/rfc/rfc9449) or [mutual TLS](https://www.rfc-editor.org/rfc/rfc8705), is what I would test next.
+3. **The strictest rule breaks the main use case.** My first version only accepted a token from the client it was issued to. That is safe, but it rejects the RFC's own example, where a service swaps a caller's token to reach a backend. `may_act` allows the swap without opening it to everyone.
+4. **The wrong audience has to be caught at issue.** Without the audience check, the resource server gets a token correctly addressed to it and accepts it. It can't tell that this client should never have had it.
+5. **One missing check can fail two properties.** Without the scope check, the laundering property fails too, even when the client used its own token. If nobody was granted `write`, this client wasn't either. A failed property isn't a diagnosis. I had to read the counterexample.
+
+## What to check in a real token service
+
+- Limit the requested scope to what the subject token carries.
+- Keep a list of audiences for each client, and check it when issuing.
+- Accept a subject token only from the client it was issued to, or one it names in `may_act`.
+- For anything high impact, ask the user again. A steered client can still do everything it's allowed to do, and those requests look normal.
 
 ## Run it
 
@@ -49,27 +52,31 @@ To check the scripts themselves you only need Python 3.10 or later.
 python3 -m unittest
 ```
 
-I used to get "All results match" even when the file of expected results was missing. That's one of the tests now.
+A missing results file, a tool that fails or an unfinished proof counts as a failure, never as a pass. The tests cover each case.
 
 ## How it works
 
 | Part | Job |
 |---|---|
-| [The badge and the note](docs/explainer.html) | A picture of the problem. Open the file in a browser |
-| [Tamarin](model/token_exchange.spthy) | Follows the request from the user grant to the resource server |
-| [Alloy](model/token_exchange.als) | Checks the authorization rules in small examples |
-| [Expected results](scripts/expected.tsv) | What I expected each of the six Tamarin checks to do in each version |
-| [Design decisions](docs/design-notes.md) | What I assumed, what I checked and where the examples stop |
+| [Tamarin](model/token_exchange.spthy) | Follows the request from the user's grant to the resource server, against an attacker who controls the network and the client's requests |
+| [Alloy](model/token_exchange.als) | Searches small examples of the authorization rules, and draws the ones that fail |
+| [Expected results](scripts/expected.tsv) | What I expected each of the nine Tamarin checks to do in each of the five versions |
+| [Design decisions](docs/design-notes.md) | What I assumed, what each check means and where the model stops |
 | [Running one model](docs/running.md) | Individual runs, versions and troubleshooting |
 
 ## What this doesn't show
 
-I used one name for each scope. The model knows that `read` and `write` are different. It has no idea which one gives you more access.
+- **More or less access.** A scope is a single name. The model knows `read` and `write` are different, but not that one is broader.
+- **Time.** There is no expiry, revocation or replay limit.
+- **Other ways to authorize a swap.** Some services check that the subject token's audience is the caller. I modelled `may_act` only, and I don't model `actor_token` or the `act` claim.
 
-Even with all three checks in place, someone can still get the client to do something it's allowed to do. I can't tell from the signature whether that's what the user wanted.
+## New to OAuth?
+
+[The badge and the note](docs/explainer.html) tells the same story with pictures. Download the file and open it in a browser. It works offline.
 
 ## Next
 
-- [ ] Try a token with several scopes so I can ask whether the new one has more than the old one
+- [ ] Bind tokens to the client that holds them, and see whether finding 2 goes away
+- [ ] Try a token with several scopes, so I can ask whether the new one has more than the old one
 - [ ] Follow a request through two exchanges
 - [ ] Add expiry and see what changes when a token is used twice

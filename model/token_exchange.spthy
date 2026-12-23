@@ -13,7 +13,8 @@ begin
     (no flag)       hardened STS: every check on
     NAIVE_SCOPE     STS issues the requested scope without bounding it by the subject token
     NAIVE_AUD       STS issues any requested audience, ignoring the exchange policy
-    NAIVE_BINDING   STS doesn't check that the subject token was issued to the caller
+    NAIVE_BINDING   STS doesn't check that the subject token names the caller at all
+    STRICT_BINDING  STS only accepts the client the token was issued to, and ignores may_act
 */
 
 builtins: signing
@@ -21,7 +22,7 @@ builtins: signing
 /* ------------------------------------------------------------------ */
 /* Server-side checks are encoded as restrictions over action facts.   */
 /* The STS rule always EMITS the check; whether it is ENFORCED is the  */
-/* variant. One rule, four implementations, no copy-pasted variants.  */
+/* variant. One rule, five implementations, no copy-pasted variants.  */
 /* ------------------------------------------------------------------ */
 
 restriction Eq:
@@ -39,10 +40,19 @@ restriction STS_checks_policy:
   "All C R #i. CheckPolicy(C, R) @i ==> Ex #j. Policy(C, R) @j & #j < #i"
 #endif
 
+// The caller is the client the token was issued to, or the one its may_act
+// claim names (RFC 8693, section 4.4).
 #ifdef NAIVE_BINDING
 #else
 restriction STS_checks_binding:
-  "All caller subjectClient #i. CheckBinding(caller, subjectClient) @i
+  "All caller subjectClient act #i. CheckBinding(caller, subjectClient, act) @i
+     ==> caller = subjectClient | act = <'may_act', caller>"
+#endif
+
+// An extra rule on top of the one above: may_act is no longer enough.
+#ifdef STRICT_BINDING
+restriction STS_ignores_may_act:
+  "All caller subjectClient act #i. CheckBinding(caller, subjectClient, act) @i
      ==> caller = subjectClient"
 #endif
 
@@ -81,12 +91,30 @@ rule Admin_Policy:
 // scope Sc, and C ends up holding a subject token. Scope is a single
 // public name; "escalation" = getting a different scope than granted.
 rule User_Grant:
-    let st     = <'st', $S, $U, $C, $Sc, ~jti>
+    let st     = <'st', $S, $U, $C, $Sc, 'no_actor', ~jti>
         subTok = <st, sign(st, sk)>
     in
     [ !StsKey($S, sk), Fr(~jti) ]
   --[ Grant($U, $C, $Sc), IssuedSubject($U, $C, $Sc, ~jti) ]->
     [ !Holds($C, subTok) ]
+
+// The same grant, plus a named service A that may act for the user.
+rule User_Grant_Delegated:
+    let st     = <'st', $S, $U, $C, $Sc, <'may_act', $A>, ~jti>
+        subTok = <st, sign(st, sk)>
+    in
+    [ !StsKey($S, sk), Fr(~jti) ]
+  --[ Grant($U, $C, $Sc), IssuedSubject($U, $C, $Sc, ~jti)
+    , MayAct($U, $C, $A, $Sc, ~jti) ]->
+    [ !Holds($C, subTok) ]
+
+// C calls A and passes the token along, as in RFC 8693, section 2.3.
+rule Client_Calls_Service:
+    let st     = <'st', $S, $U, $C, $Sc, <'may_act', $A>, jti>
+    in
+    [ !Holds($C, <st, sSub>) ]
+  --[ HandedOver($U, $C, $A, $Sc, jti) ]->
+    [ !Received($A, <st, sSub>) ]
 
 // Bearer tokens leak in practice (logs, browser storage, upstream bugs).
 rule Token_Leak:
@@ -106,8 +134,15 @@ rule Client_Exchange_Own:
   --[ Steered($C, aud, sc) ]->
     [ ToSTS(~cid, <req, sign(req, kc)>), Pending($C, ~cid) ]
 
-// Middle-tier pattern (the canonical token-exchange deployment): the
-// subject token arrives from an upstream caller -- also adversary input.
+// Steered exchange of a token another client handed over.
+rule Client_Exchange_Received:
+    let req = <'tx', $C, subTok, aud, sc>
+    in
+    [ !ClientKey($C, kc), !Received($C, subTok), In(<aud, sc>), Fr(~cid) ]
+  --[ Steered($C, aud, sc) ]->
+    [ ToSTS(~cid, <req, sign(req, kc)>), Pending($C, ~cid) ]
+
+// The adversary supplies the subject token too, for example a leaked one.
 rule Client_Exchange_Forwarded:
     let req = <'tx', $C, subTok, aud, sc>
     in
@@ -138,7 +173,7 @@ rule Client_Receive:
 /* ------------------------------ STS ------------------------------- */
 
 rule STS_Exchange:
-    let st     = <'st', $S, U, Csub, scSub, jtiSub>
+    let st     = <'st', $S, U, Csub, scSub, act, jtiSub>
         subTok = <st, sSub>
         req    = <'tx', C, subTok, aud, scReq>
         at     = <'at', $S, U, C, aud, scReq, ~jti>
@@ -151,8 +186,9 @@ rule STS_Exchange:
     , Eq(verify(sReq, req, pkC), true)      // caller is really C
     , CheckScope(scReq, scSub)              // enforced unless NAIVE_SCOPE
     , CheckPolicy(C, aud)                   // enforced unless NAIVE_AUD
-    , CheckBinding(C, Csub)                 // enforced unless NAIVE_BINDING
-    , Exchanged(U, C, Csub, aud, scReq, ~jti) ]->
+    , CheckBinding(C, Csub, act)            // enforced unless NAIVE_BINDING
+    , Exchanged(U, C, Csub, aud, scReq, ~jti)
+    , UsedSubject(~jti, jtiSub) ]->
     [ FromSTS(cid, <at, sign(at, sk)>) ]
 
 /* --------------------------- Resource server ---------------------- */
@@ -187,6 +223,15 @@ lemma executable:
      & not (Ex X #k. Compromised(X) @k)
      & not (Ex X t #k. Leaked(X, t) @k)"
 
+// Can a service exchange a token issued to another client, with no leak or
+// compromise? Expected: verified, except under STRICT_BINDING.
+lemma delegation_works:
+  exists-trace
+  "Ex R U C Cs sc j #i #k. Accepted(R, U, C, sc, j) @i
+     & Exchanged(U, C, Cs, R, sc, j) @k & not (C = Cs)
+     & not (Ex X #m. Compromised(X) @m)
+     & not (Ex X t #m. Leaked(X, t) @m)"
+
 // (1) Match the client, audience and scope, allowing for key compromise.
 // Expected: verified in ALL variants.
 lemma client_auth_survives_steering:
@@ -212,11 +257,30 @@ lemma audience_within_policy:
   "All R U C sc j #i. Accepted(R, U, C, sc, j) @i ==>
       Ex #k. Policy(C, R) @k"
 
-// (5) No laundering: U has a matching grant to C for that scope.
-// Also fails under NAIVE_SCOPE. Under NAIVE_BINDING the example uses
+// (5) No laundering: U has a matching grant to C for that scope, or a
+// token for that scope names C in may_act. Also fails under NAIVE_SCOPE. Under NAIVE_BINDING the example uses
 // (another client's leaked token) + (steered forwarding through C).
 lemma no_token_laundering:
   "All R U C sc j #i. Accepted(R, U, C, sc, j) @i ==>
-      Ex jt #k. IssuedSubject(U, C, sc, jt) @k"
+      (Ex jt #k. IssuedSubject(U, C, sc, jt) @k)
+    | (Ex Cs jt #k. MayAct(U, Cs, C, sc, jt) @k)"
+
+// (6) If C exchanges another client's token, did that client hand it over?
+// Expected: FALSIFIED even when hardened. may_act names who may use a token.
+// It can't say who sent it, so a leaked one still works through C.
+lemma delegated_token_was_handed_over:
+  "All U C Cs aud sc j jt #i. Exchanged(U, C, Cs, aud, sc, j) @i
+     & UsedSubject(j, jt) @i & not (C = Cs) ==>
+      (Ex sc2 #k. HandedOver(U, Cs, C, sc2, jt) @k & #k < #i)
+    | (Ex #k. Compromised(C) @k)"
+
+// (7) The same question with leaks ruled out.
+// Expected: verified in ALL variants, so (6) fails only because of a leak.
+lemma handed_over_unless_leaked:
+  "All U C Cs aud sc j jt #i. Exchanged(U, C, Cs, aud, sc, j) @i
+     & UsedSubject(j, jt) @i & not (C = Cs) ==>
+      (Ex sc2 #k. HandedOver(U, Cs, C, sc2, jt) @k & #k < #i)
+    | (Ex #k. Compromised(C) @k)
+    | (Ex X t #k. Leaked(X, t) @k)"
 
 end

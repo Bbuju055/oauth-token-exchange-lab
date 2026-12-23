@@ -8,7 +8,7 @@ cd "$(dirname "$0")/.."
 VARIANT="${1:-HARDENED}"
 export MAUDE_LIB="${MAUDE_LIB:-/opt/maude}" LC_ALL=C.UTF-8
 case "$VARIANT" in
-  HARDENED|NAIVE_SCOPE|NAIVE_AUD|NAIVE_BINDING) ;;
+  HARDENED|NAIVE_SCOPE|NAIVE_AUD|NAIVE_BINDING|STRICT_BINDING) ;;
   *) echo "Unknown variant: $VARIANT" >&2; exit 1 ;;
 esac
 echo "Variant: $VARIANT  ->  http://localhost:3001"
